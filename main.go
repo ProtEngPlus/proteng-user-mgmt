@@ -1,7 +1,13 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"html/template"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/protengplus/proteng-user-mgmt/apis/routes"
@@ -20,6 +26,10 @@ import (
 
 func main() {
 	logger.InitZap()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	configs.AutomaticLoadEnv()
 
 	gin.SetMode(gin.ReleaseMode)
@@ -51,8 +61,10 @@ func main() {
 	rabbitConsumer := rmqConsumer.NewConsumer(userRepository, temp)
 
 	amqpURL := configs.Config.RabbitMqUrl
+	consumerDone := make(chan struct{})
 	go func() {
-		err := rabbitConsumer.RunConsumer(amqpURL, configs.Config.JobQueue)
+		defer close(consumerDone)
+		err := rabbitConsumer.RunConsumer(ctx, amqpURL, configs.Config.JobQueue)
 		if err != nil {
 			logger.Fatalf("Error in RabbitMQ Consumer: %v", err)
 		}
@@ -80,8 +92,28 @@ func main() {
 	// start server
 	httpPort := configs.Config.HttpPort
 	logger.Zap.Info("proteng-user-mgmt is running on :" + httpPort)
-	err = router.Run(":" + httpPort)
-	if err != nil {
-		logrus.Fatalf("Failed to start server: %v", err)
+
+	srv := &http.Server{Addr: ":" + httpPort, Handler: router}
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Fatalf("Failed to start server: %v", err)
+		}
+	}()
+
+	<-ctx.Done()
+	logger.Zap.Info("Shutdown signal received, draining...")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		logger.Errorf("HTTP server shutdown: %v", err)
 	}
+
+	select {
+	case <-consumerDone:
+	case <-shutdownCtx.Done():
+		logger.Errorf("Consumer did not stop before shutdown timeout")
+	}
+	logger.Zap.Info("proteng-user-mgmt stopped")
 }

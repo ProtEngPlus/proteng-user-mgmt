@@ -14,6 +14,7 @@ import (
 	"github.com/protengplus/proteng-user-mgmt/configs"
 	"github.com/protengplus/proteng-user-mgmt/database"
 	"github.com/protengplus/proteng-user-mgmt/internal/logger"
+	"github.com/protengplus/proteng-user-mgmt/internal/metrics"
 	"github.com/protengplus/proteng-user-mgmt/repositories"
 	"go.uber.org/zap"
 
@@ -81,6 +82,10 @@ func main() {
 	router.GET("/health", func(c *gin.Context) {
 		c.JSON(200, gin.H{"message": "ok", "environment": configs.Config.Env})
 	})
+
+	// metrics, registered before the timing middleware so a scrape does not measure itself
+	router.GET("/metrics", metrics.Handler())
+	router.Use(metrics.Middleware())
 
 	// routes
 	routes.UserRoute(router, userRepository)

@@ -19,6 +19,7 @@ import (
 	"github.com/protengplus/proteng-user-mgmt/configs"
 	"github.com/protengplus/proteng-user-mgmt/database"
 	"github.com/protengplus/proteng-user-mgmt/internal/logger"
+	"github.com/protengplus/proteng-user-mgmt/internal/metrics"
 	"github.com/protengplus/proteng-user-mgmt/models"
 	"github.com/protengplus/proteng-user-mgmt/repositories"
 	"github.com/protengplus/proteng-user-mgmt/utils"
@@ -142,6 +143,10 @@ func (ac *AuthController) resetAuthFailures(key string) {
 func (ac *AuthController) SignInUser(c *gin.Context) {
 	var credentials *models.SignInInput
 
+	// every way out of this handler counts once, so the result starts as a failure
+	result := metrics.LoginFailure
+	defer func() { metrics.ObserveLogin(result) }()
+
 	if err := c.ShouldBindJSON(&credentials); err != nil {
 		apiutil.ApiResponseErrorBadRequest(c, err, "error: invalid credential")
 		return
@@ -188,6 +193,7 @@ func (ac *AuthController) SignInUser(c *gin.Context) {
 	resp.RefreshToken = session.RefreshToken
 	resp.CurrentRole = credentials.Role
 
+	result = metrics.LoginSuccess
 	apiutil.ApiResponseOk(c, resp)
 }
 
